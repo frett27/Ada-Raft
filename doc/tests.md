@@ -78,11 +78,11 @@ Typical cluster size for focused tests: **3 nodes**. The integration stress test
 
 | Property | Section | Covered by |
 |----------|---------|------------|
-| **Election Safety** — at most one leader per term | §5.2 | State tests + `Test_RaftSystem` |
-| **Leader Append-Only** | §5.3 | Partially via replication test (no overwrite scenario yet) |
+| **Election Safety** — at most one leader per term | §5.2 | State tests + `Test_RaftSystem`, random tests |
+| **Leader Append-Only** | §5.3 | Partially via replication test |
 | **Log Matching** | §5.3 | `Test_Reject_AppendEntries_Log_Mismatch` |
 | **Leader Completeness** | §5.4 | `Test_Committed_Logs_Stay_Consistent`, `Test_Leader_Commit_After_Majority_Replication` |
-| **State Machine Safety** | §5.4.3 | `Test_Committed_Logs_Stay_Consistent`, `Test_RaftSystem` |
+| **State Machine Safety** | §5.4.3 | `Test_Committed_Logs_Stay_Consistent`, `Test_RaftSystem`, random tests |
 
 ## Test suites
 
@@ -148,6 +148,44 @@ Infrastructure used for serializing RPCs between nodes (not Raft logic per se, b
 
 This test is verbose (debug logging enabled). It complements the focused 3-node suites.
 
+### 5. Raft Safety Tests (`test_raft_safety.adb`)
+
+One test per defect found while moving the protocol to the
+[SPARK core](spark.md#bugs-found-while-moving-to-the-core). Each fails on the
+code that had the defect.
+
+| Test | What it checks | Paper reference |
+|------|----------------|-----------------|
+| **Conflicting suffix is removed** | A conflicting entry goes away with all that follow it | §5.3 AppendEntries rule 3 |
+| **Empty log candidate loses** | A node without entries cannot win against committed ones | §5.4.1 |
+| **Old vote is not counted** | A vote given in an earlier term does not count | §5.2 |
+| **One vote after step down** | Stepping down in the same term does not free the vote | §5.2 |
+| **First entry needs majority** | Entry 1 held by 2 of 4 nodes is not committed | §5.3 rule 5 |
+| **Old append response is ignored** | A response to a request of an earlier term commits nothing | §5.3 |
+| **Old snapshot does not rewind** | A delayed snapshot leaves the commit index alone | §7 |
+| **Incomplete snapshot is refused** | A lost chunk prevents installation | §7 |
+| **Mixed snapshots are refused** | Chunks of two snapshots are not put together | §7 |
+| **Full pending table is busy** | A retried command is not logged twice | book §6.3 |
+| **Replaced command is not confirmed** | A command overwritten by another leader is not reported as committed; its retry is executed | book §6.3 |
+| **New leader commits old entries** | Inherited entries commit without waiting for a client | §8 |
+
+### 6. Raft Random Tests (`test_raft_random.adb`)
+
+Clusters of 3, 4 and 5 nodes, 60 runs each of 6,000 random steps: messages lost,
+duplicated and reordered, nodes cut off, election timeouts at any time, client
+commands, compaction with small thresholds, snapshots in several chunks. Seeds
+are fixed, so a failure can be replayed.
+
+After **every step**:
+
+- at most one leader per term;
+- terms and commit indices never go back, a vote never changes within a term;
+- two nodes that applied the same number of entries have the same state.
+
+At the end the network is repaired and every node must catch up. Nodes do not
+lose their memory in these runs: restarts are not covered, see
+[known limits](spark.md#known-limits).
+
 ## Coverage matrix
 
 Legend: ✅ covered · 🔶 partial · ❌ not covered
@@ -155,14 +193,14 @@ Legend: ✅ covered · 🔶 partial · ❌ not covered
 | Topic | § | Status | Tests / notes |
 |-------|---|--------|---------------|
 | Server states (follower / candidate / leader) | 5.1–5.2 | ✅ | State tests |
-| Term monotonicity | 5.1 | 🔶 | Checked indirectly; no dedicated regression test |
+| Term monotonicity | 5.1 | ✅ | Random tests, after every step |
 | Step down on higher term | 5.1 | ✅ | `Test_Step_Down_On_Higher_Term` |
 | Step down on equal leader term (AppendEntries) | 5.2 | ✅ | `Test_Step_Down_On_Equal_Term_AppendEntries` |
 | RequestVote semantics | 5.2 | ✅ | Protocol tests |
 | RequestVote `lastLogIndex` vs paper | 5.4 | ✅ | `Test_RequestVote_LastLogIndex_Uses_Upper_Bound` |
 | Election restriction (log up-to-date) | 5.4 | ✅ | `Test_Up_To_Date_Candidate_Wins_Vote` |
 | AppendEntries / heartbeat | 5.3 | 🔶 | Reject paths + replication; no dedicated heartbeat-timeout test |
-| Log conflict truncation | 5.3 rule 3 | ❌ | No test for deleting conflicting suffix |
+| Log conflict truncation | 5.3 rule 3 | ✅ | `Test_Conflicting_Suffix_Is_Removed`, random tests |
 | Leader commit index advancement | 5.3 rule 5 | ✅ | `Test_Leader_Commit_After_Majority_Replication` |
 | Split vote / randomized timeout | 5.2 | ✅ | `Test_Split_Vote_Eventually_Elects_Leader` |
 | Membership changes | 6 | ❌ | Out of scope |
@@ -206,7 +244,8 @@ After reconnect, the test now asserts that **all 5 nodes** share the same term, 
 
 ## Known implementation gaps (documented by tests)
 
-_None currently tracked by a dedicated regression test._
+None has a dedicated test. See the [known limits](spark.md#known-limits) (no
+persistence, sessions local to the leader).
 
 ## Adding new tests
 
@@ -221,7 +260,6 @@ _None currently tracked by a dedicated regression test._
 | Proposed test | Paper target |
 |---------------|--------------|
 | Heartbeat resets election timer (follower does not start election) | §5.2 |
-| Conflicting entries are truncated and replaced | §5.3 rule 3 |
 | Re-enable `Test_Storing_State` for persistence | — |
 
 ## Source files
@@ -231,6 +269,8 @@ _None currently tracked by a dedicated regression test._
 | `tests/src/testraftsystem.ads` / `.adb` | In-memory cluster harness |
 | `tests/src/test_raft_states.ads` / `.adb` | State and election tests |
 | `tests/src/test_raft_protocol.ads` / `.adb` | RPC and safety tests |
+| `tests/src/test_raft_safety.ads` / `.adb` | Regression tests of safety defects |
+| `tests/src/test_raft_random.ads` / `.adb` | Random cluster runs with safety checks |
 | `tests/src/test_raft_compaction.ads` / `.adb` | Log compaction and InstallSnapshot tests |
 | `tests/src/test_message_buffer.ads` / `.adb` | Message buffer unit tests |
 | `tests/src/test_raft.ads` / `.adb` | Integration stress test |

@@ -27,20 +27,33 @@ END = "<!-- SPARK-STATUS:END -->"
 PROVED = {
     "raft-rules": (
         "raft-rules", "Raft.Rules",
-        "Majorities, vote granting and commit index rules"),
+        "Strict majorities, at most one vote per term, terms and follower "
+        "commit index never go back"),
+    "raft-log_core": (
+        "raft-log_proof", "Raft.Log_Core",
+        "AppendEntries never touches a committed entry; the leader commits "
+        "only with a majority; compaction loses no entry the snapshot does "
+        "not cover; an installed snapshot never moves the commit index back"),
     "raft-bounded_log": (
         "raft-log_proof", "Raft.Bounded_Log",
         "Append, overwrite and compaction keep all other retained entries"),
+    "raft-snapshot_transfer": (
+        "raft-snapshot_transfer", "Raft.Snapshot_Transfer",
+        "Received chunks leave no gap and never come from two snapshots"),
+    "raft-sessions": (
+        "raft-sessions", "Raft.Sessions",
+        "A command waiting or remembered for a client is never taken as new"),
     "message_buffer": (
         "message_buffer", "Message_Buffer",
         "Bytes come out in the order they went in, none lost or altered"),
 }
-PROOF_ONLY = {"raft-log_proof"}     # instance used by the prover, never run
+# Instances used by the prover, never run -> unit their own checks count for.
+PROOF_ONLY = {"raft-log_proof": "raft-log_core"}
 NETWORK_PREFIX = "communication"    # transport, outside the proof target
 
 
 def logical_lines(path):
-    """Declarations and statements, without contracts, pragmas or 'end'.
+    """Declarations and statements, without contracts, ghost, pragmas, 'end'.
 
     Contracts would otherwise inflate the share of the proved units.
     """
@@ -54,8 +67,9 @@ def logical_lines(path):
             depth -= 1
         elif c == ";" and depth == 0:
             words = text[start:i].split(None, 1)
+            ghost = re.search(r"\bwith\s+Ghost\b", text[start:i])
             start = i + 1
-            if words and words[0].lower() not in (
+            if words and not ghost and words[0].lower() not in (
                     "pragma", "end", "with", "use"):
                 count += 1
     if depth != 0:
@@ -85,19 +99,26 @@ def read_checks(report):
         sys.exit(f"{report}: relies on pragma Assume")
     if any(c["severity"] != "info" or "suppressed" in c for c in checks):
         sys.exit(f"{report}: unproved or manually justified checks")
-    return len(checks), len(data["entities"])
+    counts = {}
+    for c in checks:
+        unit = Path(c["file"]).stem
+        unit = PROOF_ONLY.get(unit, unit)
+        counts[unit] = counts.get(unit, 0) + 1
+    return counts
 
 
 def collect():
-    units = sorted({p.stem for p in SRC.glob("*.ad[sb]")} - PROOF_ONLY)
+    units = sorted({p.stem for p in SRC.glob("*.ad[sb]")} - set(PROOF_ONLY))
     rows = []
     for u in units:
         size = sum(logical_lines(p) for p in SRC.glob(u + ".ad[sb]"))
         if u in PROVED:
             report, name, what = PROVED[u]
-            checks, entities = read_checks(report)
+            checks = read_checks(report).get(u, 0)
+            if checks == 0:
+                sys.exit(f"{u}: no check found in the report")
             rows.append(dict(name=name, size=size, kind="proved", what=what,
-                             checks=checks, entities=entities))
+                             checks=checks))
         else:
             kind = "network" if u.startswith(NETWORK_PREFIX) else "core"
             rows.append(dict(name=ada_name(u), size=size, kind=kind))
@@ -171,9 +192,9 @@ Prover: {version}.
 | Core library (network excluded) | {p} | {p + c} | {core_share} |
 | Whole library (`src/`) | {p} | {p + c + n} | {share(p, p + c + n)} |
 
-Sizes are declarations and statements. Contracts, pragmas, comments and
-context clauses are not counted, so writing more contracts does not raise the
-share.
+Sizes are declarations and statements. Contracts, ghost code, pragmas, comments
+and context clauses are not counted, so writing more contracts does not raise
+the share. Moving code from an unproved unit to a proved one does.
 
 ## Every unit
 
@@ -181,8 +202,8 @@ share.
 |---|---|---:|
 {units}
 
-`Raft.Log_Proof` is not listed: it only instantiates `Raft.Bounded_Log` for the
-prover and is never executed.
+`Raft.Log_Proof` is not listed: it only instantiates `Raft.Bounded_Log` and
+`Raft.Log_Core` for the prover and is never executed.
 
 ## What the claim covers
 
@@ -190,8 +211,8 @@ prover and is never executed.
   discharged automatically: no run-time error, and every contract holds.
 - It holds when callers respect the preconditions. The callers are regular Ada,
   so that part is covered by tests.
-- It does **not** mean that the whole Raft protocol is proved. Open points are
-  listed in [spark.md](spark.md#what-is-not-proved).
+- It is about one node at a time. It does **not** mean that the whole Raft
+  protocol is proved. Open points and known limits are listed in [spark.md](spark.md#what-is-not-proved).
 
 ## Updating this page
 

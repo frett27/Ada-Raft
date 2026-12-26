@@ -3,13 +3,16 @@
 
 ![SPARK status](spark_badge.svg)
 
-**3 units proved: 249 checks, 0 unproved, 0 justified by hand, 0 assumed.** They make up 7% of the core library code (network code excluded). The rest, including `Raft.Node`, is tested, not proved.
+**6 units proved: 561 checks, 0 unproved, 0 justified by hand, 0 assumed.** They make up 22% of the core library code (network code excluded). The rest, including `Raft.Node`, is tested, not proved.
 
 | Proved unit | What is proved | Checks |
 |---|---|---:|
 | `Message_Buffer` | Bytes come out in the order they went in, none lost or altered | 121 |
-| `Raft.Bounded_Log` | Append, overwrite and compaction keep all other retained entries | 62 |
-| `Raft.Rules` | Majorities, vote granting and commit index rules | 66 |
+| `Raft.Bounded_Log` | Append, overwrite and compaction keep all other retained entries | 66 |
+| `Raft.Log_Core` | AppendEntries never touches a committed entry; the leader commits only with a majority; compaction loses no entry the snapshot does not cover; an installed snapshot never moves the commit index back | 165 |
+| `Raft.Rules` | Strict majorities, at most one vote per term, terms and follower commit index never go back | 78 |
+| `Raft.Sessions` | A command waiting or remembered for a client is never taken as new | 59 |
+| `Raft.Snapshot_Transfer` | Received chunks leave no gap and never come from two snapshots | 72 |
 
 Prover: GNATprove 14.1.1.
 
@@ -17,26 +20,29 @@ Prover: GNATprove 14.1.1.
 
 | Scope | Proved | Total | Share |
 |---|---:|---:|---:|
-| Core library (network excluded) | 90 | 1325 | 7% |
-| Whole library (`src/`) | 90 | 1977 | 5% |
+| Core library (network excluded) | 274 | 1231 | 22% |
+| Whole library (`src/`) | 274 | 1883 | 15% |
 
-Sizes are declarations and statements. Contracts, pragmas, comments and
-context clauses are not counted, so writing more contracts does not raise the
-share.
+Sizes are declarations and statements. Contracts, ghost code, pragmas, comments
+and context clauses are not counted, so writing more contracts does not raise
+the share. Moving code from an unproved unit to a proved one does.
 
 ## Every unit
 
 | Unit | Status | Size |
 |---|---|---:|
-| `Message_Buffer` | Proved | 38 |
-| `Raft.Bounded_Log` | Proved | 35 |
-| `Raft.Rules` | Proved | 17 |
-| `Raft.Node` | Tested, not proved | 641 |
+| `Raft.Log_Core` | Proved | 83 |
+| `Raft.Sessions` | Proved | 64 |
+| `Raft.Bounded_Log` | Proved | 37 |
+| `Message_Buffer` | Proved | 34 |
+| `Raft.Rules` | Proved | 33 |
+| `Raft.Snapshot_Transfer` | Proved | 23 |
+| `Raft.Node` | Tested, not proved | 412 |
 | `Raft.Client` | Tested, not proved | 271 |
-| `Raft.Snapshot` | Tested, not proved | 107 |
-| `Raft.Messages` | Tested, not proved | 89 |
+| `Raft.Messages` | Tested, not proved | 88 |
 | `Raft` | Tested, not proved | 65 |
-| `Raft.Log_Storage` | Tested, not proved | 28 |
+| `Raft.Snapshot` | Tested, not proved | 56 |
+| `Raft.Log_Storage` | Tested, not proved | 31 |
 | `Raft.Comm` | Tested, not proved | 25 |
 | `Raft.State_Machine` | Tested, not proved | 9 |
 | `Communication.TCP` | Out of scope (network) | 357 |
@@ -45,8 +51,8 @@ share.
 | `Communication` | Out of scope (network) | 41 |
 | `Communication.Local` | Out of scope (network) | 14 |
 
-`Raft.Log_Proof` is not listed: it only instantiates `Raft.Bounded_Log` for the
-prover and is never executed.
+`Raft.Log_Proof` is not listed: it only instantiates `Raft.Bounded_Log` and
+`Raft.Log_Core` for the prover and is never executed.
 
 ## What the claim covers
 
@@ -54,8 +60,8 @@ prover and is never executed.
   discharged automatically: no run-time error, and every contract holds.
 - It holds when callers respect the preconditions. The callers are regular Ada,
   so that part is covered by tests.
-- It does **not** mean that the whole Raft protocol is proved. Open points are
-  listed in [spark.md](spark.md#what-is-not-proved).
+- It is about one node at a time. It does **not** mean that the whole Raft
+  protocol is proved. Open points and known limits are listed in [spark.md](spark.md#what-is-not-proved).
 
 ## Updating this page
 
