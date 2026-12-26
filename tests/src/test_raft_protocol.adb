@@ -73,6 +73,14 @@ package body Test_Raft_Protocol is
          "Leader commit after majority replication");
       Register_Routine
         (T,
+         Test_Even_Cluster_Election_Needs_Majority'Access,
+         "Even cluster election needs majority");
+      Register_Routine
+        (T,
+         Test_Even_Cluster_Commit_Needs_Majority'Access,
+         "Even cluster commit needs majority");
+      Register_Routine
+        (T,
          Test_RequestVote_LastLogIndex_Uses_Upper_Bound'Access,
          "RequestVote lastLogIndex from last entry");
       Register_Routine
@@ -438,6 +446,85 @@ package body Test_Raft_Protocol is
             & " commitIndex must not lag behind leader progress");
       end loop;
    end Test_Leader_Commit_After_Majority_Replication;
+
+   procedure Test_Even_Cluster_Election_Needs_Majority
+     (T : in out Test_Cases.Test_Case'Class)
+   is
+      package RS4 is new TestRaftSystem
+        (SERVER_NUMBER      => 4,
+         Debug_Test_Message => No_Debug'Access);
+   begin
+      Banner ("Even cluster election needs majority");
+      RS4.Initialize_System;
+      RS4.Disconnect_Node (3);
+      RS4.Disconnect_Node (4);
+
+      RS4.TimeOut_SID_Election_Timer (1);
+      for Step in 1 .. 100 loop
+         RS4.Run_Steps (1);
+         Assert
+           (RS4.Count_Nodes_In_State (Leader) = 0,
+            "2 of 4 nodes must not elect a leader");
+      end loop;
+
+      RS4.Connect_Node (3);
+      Assert
+        (RS4.Elect_Leader (Starter => 1, Max_Epochs => 200) /= NULL_SERVER,
+         "3 of 4 nodes must elect a leader");
+   end Test_Even_Cluster_Election_Needs_Majority;
+
+   procedure Test_Even_Cluster_Commit_Needs_Majority
+     (T : in out Test_Cases.Test_Case'Class)
+   is
+      package RS4 is new TestRaftSystem
+        (SERVER_NUMBER      => 4,
+         Debug_Test_Message => No_Debug'Access);
+
+      Leader        : ServerID_Type;
+      Commit_Before : TransactionLogIndex_Type;
+      Cut           : Natural := 0;
+      Last_Cut      : ServerID_Type := NULL_SERVER;
+   begin
+      Banner ("Even cluster commit needs majority");
+      RS4.Initialize_System;
+
+      Leader := RS4.Elect_Leader (Starter => 1, Max_Epochs => 40);
+      Assert (Leader /= NULL_SERVER, "a leader must be elected");
+
+      --  Commit one entry first: matchIndex cannot tell "empty log" from
+      --  "holds entry 1" (indices start at 1), so entry 1 is a special case.
+      RS4.Send_Client_Command
+        (Leader, new Test_Raft.Test_Command'(Value => 1));
+      RS4.Run_Steps (15);
+
+      --  Leave the leader with a single reachable follower.
+      for SID in 1 .. RS4.SYSTEM_SERVER_NUMBER loop
+         if SID /= Leader and then Cut < 2 then
+            RS4.Disconnect_Node (SID);
+            Last_Cut := SID;
+            Cut      := Cut + 1;
+         end if;
+      end loop;
+
+      Commit_Before := RS4.Node_Commit_Index (Leader);
+      RS4.Send_Client_Command
+        (Leader, new Test_Raft.Test_Command'(Value => 7));
+      RS4.Run_Steps (10);
+      Assert
+        (RS4.Node_Commit_Index (Leader) = Commit_Before,
+         "an entry held by 2 of 4 nodes must not be committed");
+
+      RS4.Connect_Node (Last_Cut);
+      RS4.Run_Steps (60);
+      Leader := RS4.Connected_Leader_Id;
+      Assert (Leader /= NULL_SERVER, "3 of 4 nodes must have a leader");
+      RS4.Send_Client_Command
+        (Leader, new Test_Raft.Test_Command'(Value => 8));
+      RS4.Run_Steps (30);
+      Assert
+        (RS4.Node_Commit_Index (Leader) > Commit_Before,
+         "3 of 4 nodes must be able to commit");
+   end Test_Even_Cluster_Commit_Needs_Majority;
 
    procedure Test_RequestVote_LastLogIndex_Uses_Upper_Bound
      (T : in out Test_Cases.Test_Case'Class)

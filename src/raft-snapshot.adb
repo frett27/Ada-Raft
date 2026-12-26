@@ -236,8 +236,13 @@ package body Raft.Snapshot is
    procedure Compact_If_Needed (MState : RaftNodeStruct_Access)
    is
       NS             : Raft_Node_State renames MState.Node_State;
+      --  Commit_Index_Strict is exclusive: the last committed entry is the one
+      --  before it. Compacting at the bound itself would drop an entry that is
+      --  appended but not committed yet.
       Commit_Index   : constant TransactionLogIndex_Type :=
-        MState.Commit_Index_Strict;
+        (if MState.Commit_Index_Strict > TransactionLogIndex_Type'First
+         then TransactionLogIndex_Type'Pred (MState.Commit_Index_Strict)
+         else TransactionLogIndex_Type'First);
       Last_Compacted : TransactionLogIndex_Type;
       Pending        : Natural;
       Last_Term      : Term_Type;
@@ -257,7 +262,11 @@ package body Raft.Snapshot is
          Pending := Natural (Commit_Index);
       end if;
 
-      if Pending < COMPACT_THRESHOLD then
+      --  Never wait for the physical log to be full: with a threshold equal to
+      --  its capacity (the default), the cluster would stop accepting commands.
+      if Pending <
+        Natural'Min (COMPACT_THRESHOLD, Natural (MAX_PHYSICAL_INDEX) - 1)
+      then
          return;
       end if;
 

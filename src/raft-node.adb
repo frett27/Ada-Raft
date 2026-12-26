@@ -8,6 +8,7 @@ with Ada.Tags; use Ada.Tags;
 
 with Raft.Snapshot; use Raft.Snapshot;
 with Raft.Log_Storage; use Raft.Log_Storage;
+with Raft.Rules;
 with Raft.State_Machine; use Raft.State_Machine;
 
 package body Raft.Node is
@@ -587,6 +588,9 @@ package body Raft.Node is
         First_Retained_Log_Index (NS);
       Last_Ix  : constant TransactionLogIndex_Type := Last_Log_Index (NS);
    begin
+      if not Debug_Logging then
+         return;
+      end if;
       if Last_Ix >= First_Ix then
          for I in First_Ix .. Last_Ix loop
             declare
@@ -1010,36 +1014,19 @@ package body Raft.Node is
                   return Last_Log_Index (NS);
                end Receiver_Last_Log_Index;
 
-               function Candidate_Log_Is_Up_To_Date return Boolean is
-                  Last_Term  : constant Term_Type := Receiver_Last_Log_Term;
-                  Last_Index : constant TransactionLogIndex_Type :=
-                    Receiver_Last_Log_Index;
-               begin
-                  return
-                    Req.Last_Log_Term > Last_Term
-                    or else
-                      (Req.Last_Log_Term = Last_Term
-                       and then Req.Last_Log_Index_Strict >= Last_Index);
-               end Candidate_Log_Is_Up_To_Date;
-
             begin
-               if Machine.Current_Machine_State.MState.Node_State.Voted_For
-                 /= NULL_SERVER
-                 and then
-                   Machine.Current_Machine_State.MState.Node_State.Voted_For
-                   /= Req.Candidate_ID
+               if not Raft.Rules.May_Grant_Vote
+                 (Request_Term => Req.Candidate_Term,
+                  Current_Term => Machine.State.Node_State.Current_Term,
+                  Voted_For    => Machine.State.Node_State.Voted_For,
+                  Candidate    => Req.Candidate_ID,
+                  Up_To_Date   =>
+                    Raft.Rules.Is_Up_To_Date
+                      (Candidate_Term  => Req.Last_Log_Term,
+                       Candidate_Index => Req.Last_Log_Index_Strict,
+                       Voter_Term      => Receiver_Last_Log_Term,
+                       Voter_Index     => Receiver_Last_Log_Index))
                then
-                  Res :=
-                    (Vote_Granted   => False,
-                     Vote_Server_ID => Machine.State.Current_Id,
-                     T              => Machine.State.Node_State.Current_Term);
-                  Machine.Current_Machine_State.Sending_Message
-                    (Machine.Current_Machine_State.MState.all,
-                     Req.Candidate_ID, Res);
-                  return;
-               end if;
-
-               if not Candidate_Log_Is_Up_To_Date then
                   Res :=
                     (Vote_Granted   => False,
                      Vote_Server_ID => Machine.State.Current_Id,
@@ -1330,8 +1317,10 @@ package body Raft.Node is
                end if;
 
                Machine_State.MState.Commit_Index_Strict :=
-                 TransactionLogIndex_Type'Min
-                   (M.Leader_Commit_Strict, Commit_Cap);
+                 Raft.Rules.Follower_Commit
+                   (Commit        => Machine_State.MState.Commit_Index_Strict,
+                    Leader_Commit => M.Leader_Commit_Strict,
+                    Known_Upper   => Commit_Cap);
             end;
 
             After_Commit_Advanced (Machine_State.MState);
@@ -1558,27 +1547,21 @@ package body Raft.Node is
          Debug_Put_Line (Machine_State, "[Candidate got a vote response]");
          declare
             RVR : constant Request_Vote_Response := Request_Vote_Response (M);
-            Positive_Response_Count : Natural               := 0;
+            Granted : Raft.Rules.Server_Flags
+              (1 .. Machine_State.MState.Server_Number);
          begin
             Machine_State.Server_Vote_Responses (RVR.Vote_Server_ID) := True;
             Machine_State.Server_Vote_Responses_Status (RVR.Vote_Server_ID) :=
               RVR.Vote_Granted;
 
-            --  if the number of positive response goes to majority
-            --  switch to leader
-
-            --
-            for i in Machine_State.Server_Vote_Responses'Range loop
-               if Machine_State.Server_Vote_Responses (i) then
-                  if Machine_State.Server_Vote_Responses_Status (i) then
-                     Positive_Response_Count :=
-                       Natural'Succ (Positive_Response_Count);
-                  end if;
-               end if;
+            for S in Granted'Range loop
+               Granted (S) :=
+                 Machine_State.Server_Vote_Responses (S)
+                 and then Machine_State.Server_Vote_Responses_Status (S);
             end loop;
 
-            if Positive_Response_Count >=
-              Natural (Machine_State.MState.Server_Number - 1) / 2
+            if Raft.Rules.Has_Majority
+              (Granted, Machine_State.MState.Current_Id)
             then
                --  go leader
                New_Raft_State_Machine := LEADER;
@@ -1642,84 +1625,45 @@ package body Raft.Node is
          --      set commitIndex = N (§5.3, §5.4).
 
          declare
-            count_match_index : Natural                  := 0;
-            C : constant TransactionLogIndex_Type :=
+            NS : Raft_Node_State renames Machine_State.MState.Node_State;
+            C  : constant TransactionLogIndex_Type :=
               Machine_State.MState.Commit_Index_Strict;
+            New_Commit : TransactionLogIndex_Type;
+            Holds      : Raft.Rules.Server_Flags
+              (1 .. Machine_State.MState.Server_Number);
          begin
-            --  we have at least the elements in the log corresponding to the
-            --  commit index
-            if Log_Upper_Bound_Strict
-                 (Machine_State.MState.Node_State) > C
-            then
+            --  A server holds entry C when it matches the leader at or after
+            --  C, at an entry of the current term (§5.4.2).
+            for Server in Holds'Range loop
+               declare
+                  Match : constant TransactionLogIndex_Type :=
+                    Machine_State.MState.Leader_State.Match_Index_Strict
+                      (Server);
+               begin
+                  Holds (Server) :=
+                    Match >= C
+                    and then Has_Log_Entry_At (NS, Match)
+                    and then Log_Term_At (NS, Match) = NS.Current_Term;
+               end;
+            end loop;
+
+            New_Commit :=
+              Raft.Rules.Leader_Commit
+                (Commit    => C,
+                 Log_Upper => Log_Upper_Bound_Strict (NS),
+                 Holds     => Holds,
+                 Self      => Machine_State.MState.Current_Id);
+
+            if New_Commit > C then
+               Machine_State.MState.Commit_Index_Strict := New_Commit;
+               After_Commit_Advanced (Machine_State.MState);
+               Adjust_Leader_Indices_After_Compact (Machine_State);
                Debug_Put_Line
                  (Machine_State,
-                  "[ leader " & Id_Image (Machine_State.MState.Current_Id) &
-                  " evaluate the commit index]");
-               for Server in 1 .. Machine_State.MState.Server_Number loop
-
-                  declare
-                     Log_Index : constant TransactionLogIndex_Type :=
-                       Machine_State.MState.Leader_State.Match_Index_Strict
-                         (Server);
-                  begin
-                     if Log_Index <=
-                       Log_Upper_Bound_Strict
-                         (Machine_State.MState.Node_State)
-                     then
-                        if Server /= Machine_State.MState.Current_Id then
-                           if TransactionLogIndex_Type'Succ (Log_Index) >
-                             Machine_State.MState.Commit_Index_Strict
-                             and then
-                              Has_Log_Entry_At
-                                (Machine_State.MState.Node_State, Log_Index)
-                             and then
-                              Log_Term_At
-                                (Machine_State.MState.Node_State, Log_Index) =
-                              Machine_State.MState.Node_State.Current_Term
-
-                           then
-                              count_match_index :=
-                                Natural'Succ (count_match_index);
-                           end if;
-                        end if;
-                     end if;
-                  end;
-
-               end loop;
-
-               --  majority of nodes (except for the leader)
-               declare
-                  Majority_Count : constant Natural :=
-                    Natural (Machine_State.MState.Server_Number - 1) / 2;
-               begin
-                  if count_match_index >= Majority_Count then
-                     Machine_State.MState.Commit_Index_Strict :=
-                       TransactionLogIndex_Type'Succ (C);
-                     After_Commit_Advanced (Machine_State.MState);
-                     Adjust_Leader_Indices_After_Compact (Machine_State);
-                     Debug_Put_Line
-                       (Machine_State,
-                        "[ LEADER "
-                        & Id_Image (Machine_State.MState.Current_Id) &
-                        " UPDATED COMMIT_INDEX_STRICT TO -- " &
-                        TransactionLogIndex_Type'Image
-                          (Machine_State.MState.Commit_Index_Strict) &
-                        " --, with majority of " &
-                        Natural'Image (Majority_Count) & " ]");
-                  else
-                     Debug_Put_Line
-                       (Machine_State,
-                        "[ LEADER "
-                        & Id_Image (Machine_State.MState.Current_Id) &
-                        " did not update commitIndex_strict, "
-                        & "no majority, currently "
-                        & Natural'Image (count_match_index) &
-                        " responses, majority is at " &
-                        Natural'Image (Majority_Count) & " ]");
-                  end if;
-               end;
+                  "[ LEADER " & Id_Image (Machine_State.MState.Current_Id) &
+                  " UPDATED COMMIT_INDEX_STRICT TO -- " &
+                  TransactionLogIndex_Type'Image (New_Commit) & " -- ]");
             end if;
-
          end;
 
       else

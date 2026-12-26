@@ -1,83 +1,91 @@
 package body Message_Buffer with SPARK_Mode => On is
 
-   function Is_Empty (B : Buffer) return Boolean is
-   begin
-      return B.Head = B.Tail;
-   end Is_Empty;
+   function Next (S : Slot_Type) return Slot_Type is
+     (if S = Slot_Type'Last then 0 else S + 1);
 
-   function Content_Length (B : Buffer) return Stream_Element_Offset is
+   procedure Clear (B : in out Buffer) is
    begin
-      if Is_Empty (B) then
-         return 0;
-      elsif B.Head < B.Tail then
-         return B.Tail - B.Head;
-      else
-         return MAX_SIZE - B.Head + B.Tail;
-      end if;
-   end Content_Length;
-
-   procedure Clear (B : out Buffer) is
-   begin
-      B.Storage := (others => 0);
-      B.Head    := 0;
-      B.Tail    := 0;
+      B.Head := 0;
+      B.Tail := 0;
    end Clear;
 
    procedure Append
      (B : in out Buffer; Data : Stream_Element_Array)
    is
-      Idx : Stream_Element_Offset := B.Tail;
+      Old_Length : constant Slot_Type := Content_Length (B) with Ghost;
+      Idx        : Slot_Type := B.Tail;
    begin
       for I in Data'Range loop
-         pragma Loop_Invariant (Idx <= MAX_SIZE);
-         pragma Assert (Idx /= B.Head);
-
          B.Storage (Idx) := Data (I);
-         Idx             := (Idx + 1) mod MAX_SIZE;
+         Idx             := Next (Idx);
+
+         pragma Loop_Invariant
+           (Idx = Slot (B.Head, Old_Length + (I - Data'First) + 1));
+         pragma Loop_Invariant
+           (for all K in Slot_Type =>
+              (if K < Old_Length
+               then B.Storage (Slot (B.Head, K))
+                    = B.Storage'Loop_Entry (Slot (B.Head, K))));
+         pragma Loop_Invariant
+           (for all J in Data'First .. I =>
+              B.Storage (Slot (B.Head, Old_Length + (J - Data'First)))
+              = Data (J));
       end loop;
 
       B.Tail := Idx;
    end Append;
 
    procedure Extract
-     (B : in out Buffer;
+     (B    : in out Buffer;
       Data : out Stream_Element_Array;
       Last : out Stream_Element_Offset)
    is
-      Idx : Stream_Element_Offset := B.Head;
+      Old_Length : constant Slot_Type := Content_Length (B) with Ghost;
+      Old_Head   : constant Slot_Type := B.Head with Ghost;
    begin
-      if B.Head = B.Tail then
-         Last := Data'First - 1;
-         return;
-      end if;
+      Last := Data'First - 1;
 
       for I in Data'Range loop
-         pragma Loop_Invariant (Idx <= MAX_SIZE);
+         exit when B.Head = B.Tail;
 
-         exit when Idx = B.Tail;
-
-         Data (I) := B.Storage (Idx);
+         Data (I) := B.Storage (B.Head);
+         B.Head   := Next (B.Head);
          Last     := I;
-         Idx      := (Idx + 1) mod MAX_SIZE;
-         B.Head   := Idx;
+
+         pragma Loop_Invariant (Last = I);
+         pragma Loop_Invariant (I - Data'First < Old_Length);
+         pragma Loop_Invariant
+           (Content_Length (B) = Old_Length - (I - Data'First) - 1);
+         pragma Loop_Invariant
+           (B.Head = Slot (Old_Head, (I - Data'First) + 1));
+         pragma Loop_Invariant
+           (for all J in Data'First .. I =>
+              Data (J)'Initialized
+              and then
+                Data (J) = B.Storage (Slot (Old_Head, J - Data'First)));
       end loop;
    end Extract;
 
    function To_Array (B : Buffer) return Stream_Element_Array is
-      Result : Stream_Element_Array
-        (Stream_Element_Offset (1) .. Content_Length (B));
-      Idx    : Stream_Element_Offset := B.Head;
+      Result : Stream_Element_Array (1 .. Content_Length (B))
+        with Relaxed_Initialization;
+      Idx    : Slot_Type := B.Head;
    begin
       for I in Result'Range loop
-         pragma Loop_Invariant (Idx <= MAX_SIZE);
          Result (I) := B.Storage (Idx);
-         Idx        := (Idx + 1) mod MAX_SIZE;
+         Idx        := Next (Idx);
+
+         pragma Loop_Invariant (Idx = Slot (B.Head, I));
+         pragma Loop_Invariant
+           (for all J in 1 .. I =>
+              Result (J)'Initialized
+              and then Result (J) = B.Storage (Slot (B.Head, J - 1)));
       end loop;
 
       return Result;
    end To_Array;
 
-   procedure From_Array (Data : Stream_Element_Array; B : out Buffer) is
+   procedure From_Array (Data : Stream_Element_Array; B : in out Buffer) is
    begin
       Clear (B);
       Append (B, Data);

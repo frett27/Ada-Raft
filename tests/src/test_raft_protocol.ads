@@ -49,6 +49,13 @@ package Test_Raft_Protocol is
    procedure Test_Leader_Commit_After_Majority_Replication
      (T : in out Test_Cases.Test_Case'Class);
 
+   --  Even cluster size: 2 of 4 nodes is not a majority
+   procedure Test_Even_Cluster_Election_Needs_Majority
+     (T : in out Test_Cases.Test_Case'Class);
+
+   procedure Test_Even_Cluster_Commit_Needs_Majority
+     (T : in out Test_Cases.Test_Case'Class);
+
    procedure Test_RequestVote_LastLogIndex_Uses_Upper_Bound
      (T : in out Test_Cases.Test_Case'Class);
 
