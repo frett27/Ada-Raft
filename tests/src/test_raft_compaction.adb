@@ -38,6 +38,10 @@ package body Test_Raft_Compaction is
         (T,
          Test_Log_Retention_After_Compact'Access,
          "Log retention after compact");
+      Register_Routine
+        (T,
+         Test_Compact_With_Commands_In_Flight'Access,
+         "Compact with commands in flight");
    end Register_Tests;
 
    function Name (T : Raft_Compaction_Tests) return Message_String is
@@ -307,5 +311,39 @@ package body Test_Raft_Compaction is
       Set_Compact_Threshold (100);
       Set_Compact_Log_Retention (0);
    end Test_Log_Retention_After_Compact;
+
+   procedure Test_Compact_With_Commands_In_Flight
+     (T : in out Test_Cases.Test_Case'Class)
+   is
+      Leader : ServerID_Type;
+      Before : Integer;
+   begin
+      Banner ("Compact with commands in flight");
+      Set_Compact_Threshold (4);
+      RS.Initialize_System;
+      Attach_Application_States;
+      for A of App_States loop
+         A.Sum := 0;
+      end loop;
+
+      Leader := RS.Elect_Leader (1, 50);
+      Assert (Leader /= NULL_SERVER, "leader should be elected");
+      Before := App_States (Leader).Sum;
+
+      --  Sent back to back: compaction starts while later entries are
+      --  appended but not committed yet.
+      for I in 1 .. 8 loop
+         RS.Send_Client_Command (Leader, Make_Command (I));
+      end loop;
+      RS.Run_Steps (200);
+      Set_Compact_Threshold (100);
+
+      for SID in App_States'Range loop
+         Assert
+           (App_States (SID).Sum = Before + 36,
+            "node" & SID'Image & " must apply every command exactly once, sum ="
+            & App_States (SID).Sum'Image & " leader" & Leader'Image);
+      end loop;
+   end Test_Compact_With_Commands_In_Flight;
 
 end Test_Raft_Compaction;

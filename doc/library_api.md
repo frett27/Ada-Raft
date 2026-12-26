@@ -171,7 +171,8 @@ slots) while **logical indices** grow without bound:
 Logical index `L` maps to slot `Natural (L - Base) + 1` when `Contains (Log, L)`.
 
 Compaction **rebases** `Base` via `Compact_Prefix` / `Reset_After_Snapshot`.
-If the retained suffix exceeds 100 entries → `Log_Full`.
+The leader answers `Busy` once 90 entries are retained; the last 10 slots are
+reserved for new leaders. A direct `Append` beyond 100 raises `Log_Full`.
 
 ### What you can tune today
 
@@ -182,7 +183,7 @@ Raft.Snapshot.Set_Compact_Log_Retention (20);    -- 0 = trim through commit
 
 | Setting | Default | Effect |
 |---------|---------|--------|
-| `COMPACT_THRESHOLD` | 100 | Min committed entries since last snapshot before compact |
+| `COMPACT_THRESHOLD` | 100 | Applied entries since last snapshot before compact; compaction starts earlier when the log is nearly full |
 | `COMPACT_LOG_RETENTION` | 0 | Keep last *N* committed entries in the physical log after compact |
 | `MAX_PHYSICAL_INDEX` | 100 | Compile-time capacity (`raft-log_storage.ads`) |
 

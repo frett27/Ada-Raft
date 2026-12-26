@@ -90,7 +90,7 @@ flowchart LR
     ACC[Accept / read frame]
     CLG[Client_Load_Guard]
     ATT[Client_Pipeline.Attach_Request]
-    WAIT[Poll Try_Fetch_Response]
+    WAIT[Block on Await_Slot]
   end
 
   subgraph raft [Raft_Node_Task]
@@ -114,7 +114,8 @@ flowchart LR
 3. If inbound Raft backlogged → immediate **`Busy`**.
 4. **`Client_Load_Guard.Try_Accept`** — if `In_Flight >= Max_Client_In_Flight` → **`Busy`**.
 5. **`Client_Pipeline.Attach_Request`** — if no free slot (`Max_Client_Pipeline_Slots`) → **`Busy`**.
-6. Handler polls `Try_Fetch_Response` until ready or `Client_Timeout_S`.
+6. Handler signals `Engine_Wake`, then blocks on the `Await_Slot` entry until
+   the response is delivered or `Client_Timeout_S` expires (no polling).
 7. `Raft_Node_Task` **Fill**s a work slot, dispatches into Raft, polls the shared
    client inbox for a final response (`Command_Committed`, redirect, busy, or
    hard error), then **Deliver**s to the pipeline slot.
@@ -213,7 +214,8 @@ Each iteration (simplified):
 2. Else drain priority (and bounded normal via batch helpers).
 3. At most one **epoch** step; then up to 8 inbound messages.
 4. Client Step / Deliver / Fill (or pause Fill).
-5. `delay Poll_Interval` (empty inbox → `Loop_Interval` 50 ms; else short yield).
+5. Wait on `Engine_Wake` (signalled by inbound frames and client requests), at
+   most `Client_Commit_Poll_Interval`, so timers still tick when idle.
 
 Timers (`Heartbeat_Interval_Epochs` = 1 → ~50 ms,
 `Election_Timeout_Epochs` = 30 → ~1.5 s) only advance when epoch steps run. If

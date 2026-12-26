@@ -19,4 +19,7 @@ package Test_Raft_Compaction is
    procedure Test_Log_Retention_After_Compact
      (T : in out Test_Cases.Test_Case'Class);
 
+   procedure Test_Compact_With_Commands_In_Flight
+     (T : in out Test_Cases.Test_Case'Class);
+
 end Test_Raft_Compaction;

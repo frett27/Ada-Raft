@@ -143,7 +143,7 @@ The log is no longer a single growing array. **`Shifted_Log`** keeps a fixed **p
 - `Upper` — exclusive end of the logical range
 - slot = `logical_index - Base + 1`
 
-Compaction **rebases** `Base` via `Compact_Prefix` / `Reset_After_Snapshot`. If the retained suffix exceeds physical capacity → `Log_Full`.
+Compaction **rebases** `Base` via `Compact_Prefix` / `Reset_After_Snapshot`. The leader answers `Busy` once 90 entries are retained; the last 10 slots are reserved for the empty entry a new leader appends to commit what it inherited (§8).
 
 `Raft.Snapshot` exposes `Log_Term_At`, `Log_Entry_At`, `Has_Log_Entry_At` so RPC handlers use logical indices without touching slot math.
 
@@ -157,7 +157,7 @@ Triggered after commit advances (`Compact_If_Needed`):
 2. Set `Has_Snapshot` and snapshot metadata on the node.
 3. Trim the physical log prefix (see retention below).
 
-**`COMPACT_THRESHOLD`** — minimum committed entries since last snapshot before compacting.
+**`COMPACT_THRESHOLD`** — applied entries since last snapshot before compacting. Compaction starts earlier when the physical log is nearly full.
 
 **`COMPACT_LOG_RETENTION`** (default **0**, opt-in) — after compact, keep the last *N* committed entries in the physical log (snapshot still covers full commit). Lagging followers inside that window catch up via **AppendEntries** instead of **InstallSnapshot** / long `nextIndex` backtracking. Retention is capped when uncommitted entries fill the physical log.
 
@@ -251,7 +251,7 @@ Overflow drops **oldest** in the affected queue. Entries are **by-copy** (`Inbou
 
 Non-leaders reject client work immediately. Leader overload returns error responses without wedging the Raft inbox.
 
-Client work uses **non-blocking** inbox polling (`Try_Fetch_Response`, bounded `Poll_Final_Client_Response`) so a single slot cannot block the main loop indefinitely.
+Client work uses **non-blocking** inbox polling (bounded `Poll_Final_Client_Response`) so a single slot cannot block the main loop indefinitely.
 
 ### Outbound
 

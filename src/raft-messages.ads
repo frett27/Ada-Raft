@@ -6,6 +6,7 @@ package Raft.Messages is
    type Append_Entries_Request is new Request_Message_Type with record
       Leader_Term           : Term_Type;
       Leader_ID             : ServerID_Type;
+      --  Entry just before the ones sent; (1, 0) when there is none.
       Prev_Log_Index_Strict : TransactionLogIndex_Type;
       Prev_Log_Term         : Term_Type;
       Entries               : TAddLog_Type;
@@ -17,11 +18,12 @@ package Raft.Messages is
       T                     : Term_Type;
       SID                   : ServerID_Type;
       Success               : Boolean;
+      --  Exclusive bound. Success: end of the prefix that matches the leader.
+      --  Otherwise: position the leader should try next.
       Matching_Index_Strict : TransactionLogIndex_Type;
-      --  Populated on reject: Raft conflict-term optimization (§5.3).
+      --  Refused because our entry before the leader's position has this
+      --  term (§5.3); 0 otherwise.
       Conflict_Term         : Term_Type := 0;
-      Conflict_Index_Strict : TransactionLogIndex_Type :=
-        TransactionLogIndex_Type'First;
    end record;
 
    type Request_Vote_Request is new Request_Message_Type with record

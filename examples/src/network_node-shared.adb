@@ -11,6 +11,18 @@ package body Network_Node.Shared is
 
    Verbose_Logging_Set     : Boolean := False;
 
+   protected body Engine_Wake is
+      procedure Signal is
+      begin
+         Pending := True;
+      end Signal;
+
+      entry Wait when Pending is
+      begin
+         Pending := False;
+      end Wait;
+   end Engine_Wake;
+
    Lock_Directory : constant String := "run";
    Lock_Path      : String (1 .. 128);
    Lock_Path_Len  : Natural := 0;

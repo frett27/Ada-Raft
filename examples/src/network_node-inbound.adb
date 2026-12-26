@@ -209,6 +209,7 @@ package body Network_Node.Inbound is
      (Sender : Unbounded_String; Payload : Stream_Element_Array) is
    begin
       Server_Message_Box.Enqueue (Sender, Payload);
+      Engine_Wake.Signal;
    end Enqueue;
 
    function Pending_Inbound_Count return Natural is
