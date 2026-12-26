@@ -25,6 +25,11 @@ package body Raft.Bounded_Log with SPARK_Mode => On is
       Put (L, New_Index, Item);
    end Append;
 
+   procedure Truncate (L : in out Log_Type; Logical : Index) is
+   begin
+      L.Upper := Logical;
+   end Truncate;
+
    procedure Compact_Prefix (L : in out Log_Type; Last_Included : Index) is
       New_Base  : constant Index := Last_Included + 1;
       New_Slots : Slot_Array     := (others => Default);

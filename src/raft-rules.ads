@@ -1,9 +1,17 @@
---  Raft safety decisions as pure, proved functions. Raft.Node gathers the
---  inputs from its state and applies the results.
+--  Raft safety decisions that do not depend on the log contents: majorities,
+--  terms, votes and follower progress. Raft.Node gathers the inputs from its
+--  state and messages, and applies the results.
+--
+--  Log positions are exclusive upper bounds ("the prefix below Upper"), so
+--  that 1 means "nothing" and an empty log differs from one with an entry.
 package Raft.Rules with SPARK_Mode => On is
 
    --  One flag per server; index 1 .. cluster size.
    type Server_Flags is array (ServerID_Type range <>) of Boolean;
+
+   --  One log position per server.
+   type Index_Array is
+     array (ServerID_Type range <>) of TransactionLogIndex_Type;
 
    function Is_Cluster (F : Server_Flags; Self : ServerID_Type) return Boolean
    is (F'First = 1 and then Self in F'Range)
@@ -59,9 +67,41 @@ package Raft.Rules with SPARK_Mode => On is
                Supports (A, Self_A, S) and then Supports (B, Self_B, S));
 
    ------------------------------------------------------------------
+   --  Terms (§5.1)
+   ------------------------------------------------------------------
+
+   --  Every term seen in a message goes through here. The vote is forgotten
+   --  only when the term grows, never when a server merely steps down.
+   procedure Observe_Term
+     (Seen      : Term_Type;
+      Current   : in out Term_Type;
+      Voted_For : in out ServerID_Type;
+      Is_Newer  : out Boolean)
+     with Global => null,
+          Post   =>
+            Current = Term_Type'Max (Current'Old, Seen)
+            and then Is_Newer = (Current > Current'Old)
+            and then
+              Voted_For = (if Is_Newer then NULL_SERVER else Voted_For'Old);
+
+   --  Started is False when the term cannot grow any more.
+   procedure Begin_Candidacy
+     (Self      : ServerID_Type;
+      Current   : in out Term_Type;
+      Voted_For : in out ServerID_Type;
+      Started   : out Boolean)
+     with Global => null,
+          Post   =>
+            (if Started
+             then Current > Current'Old and then Voted_For = Self
+             else Current = Current'Old and then Voted_For = Voted_For'Old);
+
+   ------------------------------------------------------------------
    --  Votes (§5.2, §5.4.1)
    ------------------------------------------------------------------
 
+   --  An empty log has last term 0 and Upper = 1, which loses against any
+   --  log that has an entry.
    function Is_Up_To_Date
      (Candidate_Term  : Term_Type;
       Candidate_Index : TransactionLogIndex_Type;
@@ -72,40 +112,43 @@ package Raft.Rules with SPARK_Mode => On is
                 and then Candidate_Index >= Voter_Index))
      with Global => null;
 
-   --  Never two candidates in one term, never a stale term or log.
-   function May_Grant_Vote
+   --  At most one candidate per term, never a stale term or log.
+   procedure Decide_Vote
      (Request_Term : Term_Type;
-      Current_Term : Term_Type;
-      Voted_For    : ServerID_Type;
       Candidate    : ServerID_Type;
-      Up_To_Date   : Boolean) return Boolean
+      Up_To_Date   : Boolean;
+      Current_Term : Term_Type;
+      Voted_For    : in out ServerID_Type;
+      Granted      : out Boolean)
      with Global => null,
           Post   =>
-            (if May_Grant_Vote'Result
-             then Request_Term >= Current_Term
-                  and then Up_To_Date
-                  and then Voted_For in NULL_SERVER | Candidate);
-
-   ------------------------------------------------------------------
-   --  Commit index (§5.3, §5.4.2). Commit bounds are exclusive.
-   ------------------------------------------------------------------
-
-   --  Holds (S): S is known to store the entry at Commit, below an entry of
-   --  the current term.
-   function Leader_Commit
-     (Commit    : TransactionLogIndex_Type;
-      Log_Upper : TransactionLogIndex_Type;
-      Holds     : Server_Flags;
-      Self      : ServerID_Type) return TransactionLogIndex_Type
-     with Global => null,
-          Pre    => Is_Cluster (Holds, Self),
-          Post   =>
-            Leader_Commit'Result >= Commit
+            Granted =
+              (Request_Term = Current_Term
+               and then Up_To_Date
+               and then Candidate /= NULL_SERVER
+               and then Voted_For'Old in NULL_SERVER | Candidate)
             and then
-              (if Leader_Commit'Result > Commit
-               then Leader_Commit'Result = Commit + 1
-                    and then Leader_Commit'Result <= Log_Upper
-                    and then Has_Majority (Holds, Self));
+              Voted_For = (if Granted then Candidate else Voted_For'Old);
+
+   --  Counts a vote only if it was given in the current term.
+   procedure Record_Vote
+     (Votes         : in out Server_Flags;
+      From          : ServerID_Type;
+      Vote_Granted  : Boolean;
+      Response_Term : Term_Type;
+      Current_Term  : Term_Type)
+     with Global => null,
+          Post   =>
+            (for all S in Votes'Range =>
+               Votes (S) =
+                 (Votes'Old (S)
+                  or else (S = From
+                           and then Vote_Granted
+                           and then Response_Term = Current_Term)));
+
+   ------------------------------------------------------------------
+   --  Commit index and follower progress (§5.3)
+   ------------------------------------------------------------------
 
    --  Known_Upper: end of the log prefix known to match the leader's.
    function Follower_Commit
@@ -122,5 +165,41 @@ package Raft.Rules with SPARK_Mode => On is
               (if Follower_Commit'Result > Commit
                then Follower_Commit'Result <= Leader_Commit
                     and then Follower_Commit'Result <= Known_Upper);
+
+   --  Leader side: a follower of the current term confirmed it holds the
+   --  prefix below Reported.
+   procedure Note_Accepted
+     (Reported  : TransactionLogIndex_Type;
+      Log_Upper : TransactionLogIndex_Type;
+      Match     : in out TransactionLogIndex_Type;
+      Next      : in out TransactionLogIndex_Type)
+     with Global => null,
+          Post   =>
+            Match =
+              (if Reported <= Log_Upper
+               then TransactionLogIndex_Type'Max (Match'Old, Reported)
+               else Match'Old)
+            and then
+              Next = (if Reported <= Log_Upper then Match else Next'Old);
+
+   ------------------------------------------------------------------
+   --  Snapshots (§7)
+   ------------------------------------------------------------------
+
+   --  Last entry covered by the snapshot of a node.
+   type Snapshot_Mark is record
+      Exists : Boolean                  := False;
+      Index  : TransactionLogIndex_Type := TransactionLogIndex_Type'First;
+      Term   : Term_Type                := 0;
+   end record;
+
+   function Is_Valid (S : Snapshot_Mark) return Boolean is
+     (S.Index < TransactionLogIndex_Type'Last)
+     with Global => null;
+
+   function Upper (S : Snapshot_Mark) return TransactionLogIndex_Type is
+     (if S.Exists then S.Index + 1 else TransactionLogIndex_Type'First)
+     with Global => null,
+          Pre    => Is_Valid (S);
 
 end Raft.Rules;

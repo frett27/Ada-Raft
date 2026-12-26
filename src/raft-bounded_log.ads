@@ -91,6 +91,18 @@ package Raft.Bounded_Log with SPARK_Mode => On is
               (for all I in Index =>
                  (if Contains (L'Old, I) then Get (L, I) = Get (L'Old, I)));
 
+   --  Drop Logical and everything after it.
+   procedure Truncate (L : in out Log_Type; Logical : Index)
+     with Global => null,
+          Pre  => Is_Valid (L) and then Logical in L.Base .. L.Upper,
+          Post =>
+            Is_Valid (L)
+            and then L.Base = L.Base'Old
+            and then L.Upper = Logical
+            and then
+              (for all I in Index =>
+                 (if I < Logical then Get (L, I) = Get (L'Old, I)));
+
    --  Drop everything up to and including Last_Included; nothing after it is
    --  lost or altered.
    procedure Compact_Prefix (L : in out Log_Type; Last_Included : Index)

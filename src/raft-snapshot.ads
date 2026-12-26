@@ -1,6 +1,7 @@
 with Raft; use Raft;
 
 with Raft.Node; use Raft.Node;
+with Raft.Rules;
 
 package Raft.Snapshot is
 
@@ -18,6 +19,9 @@ package Raft.Snapshot is
    procedure Set_Compact_Log_Retention (Value : Natural);
 
    function Get_Compact_Log_Retention return Natural;
+
+   function Mark
+     (NS : Raft.Node.Raft_Node_State) return Raft.Rules.Snapshot_Mark;
 
    function First_Retained_Log_Index
      (NS : Raft.Node.Raft_Node_State) return TransactionLogIndex_Type;
@@ -45,6 +49,7 @@ package Raft.Snapshot is
    with
      Pre => MState /= null;
 
+   --  Does nothing when Data is damaged or older than what is committed here.
    procedure Apply_Install_Snapshot
      (MState              : RaftNodeStruct_Access;
       Last_Included_Index : TransactionLogIndex_Type;

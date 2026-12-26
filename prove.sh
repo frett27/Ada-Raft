@@ -4,5 +4,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 exec alr --non-interactive exec -- gnatprove -P raft.gpr --mode=all \
-   -u message_buffer.adb raft-rules.adb raft-log_proof.ads \
+   -u message_buffer.adb raft-rules.adb raft-log_proof.ads raft-sessions.adb \
+   raft-snapshot_transfer.adb \
    --level=2 --timeout=20 --report=fail --checks-as-errors=on -j0 "$@"

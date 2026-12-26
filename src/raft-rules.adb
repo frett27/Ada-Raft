@@ -36,24 +36,64 @@ package body Raft.Rules with SPARK_Mode => On is
       pragma Assert (False);
    end Lemma_Majorities_Intersect;
 
-   function May_Grant_Vote
-     (Request_Term : Term_Type;
-      Current_Term : Term_Type;
-      Voted_For    : ServerID_Type;
-      Candidate    : ServerID_Type;
-      Up_To_Date   : Boolean) return Boolean
-   is (Request_Term >= Current_Term
-       and then (Voted_For = NULL_SERVER or else Voted_For = Candidate)
-       and then Up_To_Date);
+   procedure Observe_Term
+     (Seen      : Term_Type;
+      Current   : in out Term_Type;
+      Voted_For : in out ServerID_Type;
+      Is_Newer  : out Boolean) is
+   begin
+      Is_Newer := Seen > Current;
+      if Is_Newer then
+         Current   := Seen;
+         Voted_For := NULL_SERVER;
+      end if;
+   end Observe_Term;
 
-   function Leader_Commit
-     (Commit    : TransactionLogIndex_Type;
-      Log_Upper : TransactionLogIndex_Type;
-      Holds     : Server_Flags;
-      Self      : ServerID_Type) return TransactionLogIndex_Type
-   is (if Log_Upper > Commit and then Has_Majority (Holds, Self)
-       then Commit + 1
-       else Commit);
+   procedure Begin_Candidacy
+     (Self      : ServerID_Type;
+      Current   : in out Term_Type;
+      Voted_For : in out ServerID_Type;
+      Started   : out Boolean) is
+   begin
+      Started := Current < Term_Type'Last;
+      if Started then
+         Current   := Current + 1;
+         Voted_For := Self;
+      end if;
+   end Begin_Candidacy;
+
+   procedure Decide_Vote
+     (Request_Term : Term_Type;
+      Candidate    : ServerID_Type;
+      Up_To_Date   : Boolean;
+      Current_Term : Term_Type;
+      Voted_For    : in out ServerID_Type;
+      Granted      : out Boolean) is
+   begin
+      Granted :=
+        Request_Term = Current_Term
+        and then Up_To_Date
+        and then Candidate /= NULL_SERVER
+        and then (Voted_For = NULL_SERVER or else Voted_For = Candidate);
+      if Granted then
+         Voted_For := Candidate;
+      end if;
+   end Decide_Vote;
+
+   procedure Record_Vote
+     (Votes         : in out Server_Flags;
+      From          : ServerID_Type;
+      Vote_Granted  : Boolean;
+      Response_Term : Term_Type;
+      Current_Term  : Term_Type) is
+   begin
+      if From in Votes'Range
+        and then Vote_Granted
+        and then Response_Term = Current_Term
+      then
+         Votes (From) := True;
+      end if;
+   end Record_Vote;
 
    function Follower_Commit
      (Commit        : TransactionLogIndex_Type;
@@ -63,5 +103,17 @@ package body Raft.Rules with SPARK_Mode => On is
    is (TransactionLogIndex_Type'Max
          (Commit,
           TransactionLogIndex_Type'Min (Leader_Commit, Known_Upper)));
+
+   procedure Note_Accepted
+     (Reported  : TransactionLogIndex_Type;
+      Log_Upper : TransactionLogIndex_Type;
+      Match     : in out TransactionLogIndex_Type;
+      Next      : in out TransactionLogIndex_Type) is
+   begin
+      if Reported <= Log_Upper then
+         Match := TransactionLogIndex_Type'Max (Match, Reported);
+         Next  := Match;
+      end if;
+   end Note_Accepted;
 
 end Raft.Rules;

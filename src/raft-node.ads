@@ -1,6 +1,9 @@
 with Communication;         use Communication;
 with Raft.Messages;         use Raft.Messages;
 with Raft.Log_Storage;      use Raft.Log_Storage;
+with Raft.Rules;
+with Raft.Sessions;
+with Raft.Snapshot_Transfer;
 with Raft.State_Machine;
 
 package Raft.Node is
@@ -27,10 +30,10 @@ package Raft.Node is
       Snapshot_Data_Length           : Snapshot_Length := 0;
    end record;
 
-   type AllServerLogIndex is
-     array (ServerID_Type range <>) of TransactionLogIndex_Type;
+   subtype AllServerLogIndex is Raft.Rules.Index_Array;
 
-   --  volatile leader additional states
+   --  volatile leader additional states. Both are exclusive bounds: Match is
+   --  the end of the prefix the follower is known to hold (1: nothing).
    type Raft_Leader_Additional_State (Server_Number : ServerID_Type) is record
       Next_Index_Strict  : AllServerLogIndex (1 .. Server_Number) :=
         (others => TransactionLogIndex_Type'First);
@@ -44,40 +47,10 @@ package Raft.Node is
    type Snapshot_Send_Active_Array is
      array (ServerID_Type range <>) of Boolean;
 
-   MAX_PENDING_CLIENT_REQUESTS : constant Positive := 16;
-
-   type Pending_Client_Entry is record
-      Active    : Boolean := False;
-      Log_Index : TransactionLogIndex_Type;
-      Client_Id : Client_Id_Type;
-      Serial    : Client_Serial_Type;
-   end record;
-
-   type Pending_Client_Table is
-     array (1 .. MAX_PENDING_CLIENT_REQUESTS) of Pending_Client_Entry;
-
-   --  Per-client session state for duplicate suppression (book §6.3).
-   MAX_CLIENT_SESSIONS : constant Positive := 16;
-   MAX_SESSION_COMPLETED : constant Positive := 8;
-
-   type Completed_Client_Command is record
-      Valid    : Boolean := False;
-      Serial   : Client_Serial_Type;
-      Response : Response_Send_Command;
-   end record;
-
-   type Completed_Client_Command_Table is
-     array (1 .. MAX_SESSION_COMPLETED) of Completed_Client_Command;
-
-   type Client_Session_Entry is record
-      Active               : Boolean := False;
-      Client_Id            : Client_Id_Type := NO_CLIENT_ID;
-      Last_Activity_Epoch  : Natural := 0;
-      Completed            : Completed_Client_Command_Table := (others => <>);
-   end record;
-
-   type Client_Session_Table is
-     array (1 .. MAX_CLIENT_SESSIONS) of Client_Session_Entry;
+   MAX_PENDING_CLIENT_REQUESTS : constant Positive :=
+     Raft.Sessions.MAX_PENDING;
+   MAX_CLIENT_SESSIONS         : constant Positive :=
+     Raft.Sessions.MAX_SESSIONS;
 
    type RaftNodeStruct (Server_Number : ServerID_Type) is record
 
@@ -102,13 +75,13 @@ package Raft.Node is
         (others => 0);
       Snapshot_Send_Active : Snapshot_Send_Active_Array (1 .. Server_Number) :=
         (others => False);
-      Snapshot_Receive_Length : Snapshot_Length := 0;
-      Snapshot_Receive_Buffer : Snapshot_Blob;
-      Receiving_Snapshot      : Boolean := False;
+      Incoming_Snapshot : Raft.Snapshot_Transfer.Reception;
 
-      Pending_Client_Requests : Pending_Client_Table :=
+      --  Commands waiting for commit, and duplicate suppression (book §6.3)
+      Pending_Client_Requests : Raft.Sessions.Pending_Table :=
         (others => <>);
-      Client_Sessions         : Client_Session_Table := (others => <>);
+      Client_Sessions         : Raft.Sessions.Session_Table :=
+        (others => <>);
       Next_Client_Id : Client_Id_Type := Client_Id_Type (1);
 
       --  Host-advanced logical epoch for deterministic session inactivity
@@ -206,19 +179,14 @@ package Raft.Node is
       M                      : Message_Type'Class;
       New_Raft_State_Machine : out RaftWishedStateEnum);
 
-   type Array_Of_ServerId_Booleans is
-     array (ServerID_Type range <>) of Boolean;
-
    --------------------------------------------------------------------
    --  Candidate State machine implementation
 
    type Raft_State_Machine_Candidate (Server_Number : ServerID_Type) is
      new Raft_State_Machine (Server_Number)
    with record
-      Server_Vote_Responses        :
-        Array_Of_ServerId_Booleans (1 .. Server_Number) := (others => False);
-      Server_Vote_Responses_Status :
-        Array_Of_ServerId_Booleans (1 .. Server_Number) := (others => False);
+      Votes : Raft.Rules.Server_Flags (1 .. Server_Number) :=
+        (others => False);
    end record;
    overriding
    procedure Handle_Message_Machine_State
@@ -329,23 +297,14 @@ package Raft.Node is
 
 private
 
-   --  handle an append entries request (implementation for candidate and
-   --  follower)
+   --  handle an append entries request
    procedure Handle_AppendEntries_Request
      (Machine_State : in out Raft_State_Machine'Class;
-      M             : Append_Entries_Request'Class)
-   with
-     Pre =>
-       Machine_State.MState.Current_Raft_State = CANDIDATE
-       or else Machine_State.MState.Current_Raft_State = FOLLOWER;
+      M             : Append_Entries_Request'Class);
 
    procedure Handle_InstallSnapshot_Request
      (Machine_State : in out Raft_State_Machine'Class;
-      M             : Install_Snapshot_Request)
-   with
-     Pre =>
-       Machine_State.MState.Current_Raft_State = CANDIDATE
-       or else Machine_State.MState.Current_Raft_State = FOLLOWER;
+      M             : Install_Snapshot_Request);
 
    procedure Switch_To_State
      (Machine : Raft_Node_Access;
@@ -355,10 +314,5 @@ private
      (Machine_State : in out Raft_State_Machine_Candidate)
    with
      Pre => Machine_State.MState.Current_Raft_State = CANDIDATE;
-
-   procedure Check_Request_Term
-     (Machine : Raft_Node_Access;
-      M : Message_Type'Class;
-      New_State : in out RaftWishedStateEnum);
 
 end Raft.Node;

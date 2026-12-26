@@ -1,9 +1,10 @@
 with Raft; use Raft;
 with Raft.Bounded_Log;
+with Raft.Log_Core;
 
 --  Log of commands kept by a node. The index and slot logic is the SPARK
---  generic Raft.Bounded_Log; this package instantiates it with command
---  pointers and turns its preconditions into exceptions.
+--  generic Raft.Bounded_Log, the Raft log rules the SPARK generic
+--  Raft.Log_Core; this package instantiates both with command pointers and turns its preconditions into exceptions.
 package Raft.Log_Storage is
 
    --  Fixed-size physical log; logical indices may grow without bound as long
@@ -16,6 +17,15 @@ package Raft.Log_Storage is
      (Element_Type => Command_And_Term_Entry_Type,
       Default      => Default_Entry,
       Capacity     => Positive (MAX_PHYSICAL_INDEX));
+
+   function Term_Of (E : Command_And_Term_Entry_Type) return Term_Type is
+     (E.T);
+
+   package Core is new Raft.Log_Core
+     (Element_Type => Command_And_Term_Entry_Type,
+      Batch        => TLog_Type,
+      Term_Of      => Term_Of,
+      Logs         => Command_Log);
 
    subtype Shifted_Log is Command_Log.Log_Type;
 
@@ -31,6 +41,9 @@ package Raft.Log_Storage is
 
    function Is_Empty (L : Shifted_Log) return Boolean
      renames Command_Log.Is_Empty;
+
+   function Is_Full (L : Shifted_Log) return Boolean is
+     (not Command_Log.Fits (L, L.Upper));
 
    function Retained_Entry_Count (L : Shifted_Log) return Natural;
 
