@@ -140,6 +140,22 @@ package body Network_Node.Client_API is
 
    protected body Client_Pipeline is
 
+      entry Await_Slot (for S in Client_Slot_Index)
+        (Response      : out Stream_Element_Array;
+         Response_Last : out Stream_Element_Offset;
+         Found         : out Boolean)
+      when Client_Slots (S).State = Response_Ready
+      is
+      begin
+         Response_Last := Client_Slots (S).Response_Last;
+         if Response_Last > 0 then
+            Response (Response'First .. Response'First + Response_Last - 1) :=
+              Client_Slots (S).Response (1 .. Response_Last);
+         end if;
+         Found := Client_Slots (S).Resp_Found;
+         Client_Slots (S).State := Free;
+      end Await_Slot;
+
       function Response_Pending return Boolean is
       begin
          for Slot of Client_Slots loop
@@ -308,33 +324,6 @@ package body Network_Node.Client_API is
             Client_Slots (S).State := Response_Ready;
          end;
       end Deliver_Raft_Response;
-
-      function Try_Fetch_Response
-        (Slot          : Natural;
-         Response      : out Stream_Element_Array;
-         Response_Last : out Stream_Element_Offset;
-         Found         : out Boolean) return Boolean
-      is
-         S : constant Positive := Positive (Slot);
-      begin
-         if Slot not in Client_Slots'Range
-           or else Client_Slots (S).State /= Response_Ready
-         then
-            return False;
-         end if;
-
-         Response_Last := Client_Slots (S).Response_Last;
-         if Response_Last > Response'Last then
-            raise Constraint_Error with "client response too large";
-         end if;
-         if Response_Last > 0 then
-            Response (Response'First .. Response'First + Response_Last - 1) :=
-              Client_Slots (S).Response (1 .. Response_Last);
-         end if;
-         Found := Client_Slots (S).Resp_Found;
-         Client_Slots (S).State := Free;
-         return True;
-      end Try_Fetch_Response;
 
       function Has_Raft_Request return Boolean is
       begin
@@ -964,14 +953,14 @@ package body Network_Node.Client_API is
                Deadline : constant Time := Clock + Client_Timeout_S;
                Ready    : Boolean := False;
             begin
-               loop
-                  Ready :=
-                    Client_Pipeline.Try_Fetch_Response
-                      (Slot, Full_Response, Response_Last, Found);
-                  exit when Ready;
-                  exit when Clock >= Deadline;
-                  delay Poll_Interval;
-               end loop;
+               Engine_Wake.Signal;
+               select
+                  Client_Pipeline.Await_Slot (Slot)
+                    (Full_Response, Response_Last, Found);
+                  Ready := True;
+               or
+                  delay until Deadline;
+               end select;
 
                if not Ready then
                   --  Do not leave the depth-1 slot wedged: abandon so later

@@ -707,7 +707,11 @@ package body Network_Node.Engine is
             exit when Rounds >= Max_Eager_Commit_Rounds;
 
             if Is_Empty then
-               delay Drain_Yield;
+               select
+                  Engine_Wake.Wait;
+               or
+                  delay Drain_Yield;
+               end select;
                exit when Is_Empty;
             end if;
          end loop;
@@ -843,7 +847,11 @@ package body Network_Node.Engine is
             Flush_Non_Leader_Client_Pipeline;
          end if;
 
-         delay Client_Commit_Poll_Interval;
+         select
+            Engine_Wake.Wait;
+         or
+            delay Client_Commit_Poll_Interval;
+         end select;
       end loop;
    end Raft_Node_Task;
 

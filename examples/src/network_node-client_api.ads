@@ -38,7 +38,15 @@ package Network_Node.Client_API is
       Rejected : Natural := 0;
    end Client_Load_Guard;
 
+   subtype Client_Slot_Index is Positive range 1 .. Client_Pipeline_Depth;
+
    protected Client_Pipeline is
+      --  TCP handler blocks here until Raft_Node_Task delivers the response
+      --  for its slot (no polling); the slot is freed on return.
+      entry Await_Slot (Client_Slot_Index)
+        (Response      : out Stream_Element_Array;
+         Response_Last : out Stream_Element_Offset;
+         Found         : out Boolean);
       procedure Attach_Request
         (Sender  : Unbounded_String;
          Request : Stream_Element_Array;
@@ -61,11 +69,6 @@ package Network_Node.Client_API is
          Response      : Stream_Element_Array;
          Response_Last : Stream_Element_Offset;
          Found         : Boolean);
-      function Try_Fetch_Response
-        (Slot          : Natural;
-         Response      : out Stream_Element_Array;
-         Response_Last : out Stream_Element_Offset;
-         Found         : out Boolean) return Boolean;
       function Response_Pending return Boolean;
       function Has_Raft_Request return Boolean;
       procedure Try_Take_Raft_Request

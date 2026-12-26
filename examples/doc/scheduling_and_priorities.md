@@ -127,8 +127,11 @@ loop
       Abort / flush client pipeline;    -- redirects
    end if;
 
-   delay Client_Commit_Poll_Interval;   -- 1 ms while client commit pending,
-                                        -- else 50 ms if inbox empty / 1 ms if not
+   select
+      Engine_Wake.Wait;                 -- inbound frame or client request
+   or
+      delay Client_Commit_Poll_Interval;  -- upper bound, keeps timers ticking
+   end select;
 end loop;
 ```
 
@@ -139,8 +142,8 @@ immediately (no heartbeat wait). Commit still needs follower AE **responses**.
 While a sync client slot is waiting, `Step_All_Client_Work` now:
 
 1. Drains inbound in batches (`Max_Eager_Inbound_Per_Step` = 16), not one message.
-2. Spins up to `Max_Eager_Commit_Rounds` (8), yielding `Drain_Yield` (1 ms) when
-   the inbox is empty so outbound/inbound tasks can move.
+2. Spins up to `Max_Eager_Commit_Rounds` (8), waiting on `Engine_Wake` for at
+   most `Drain_Yield` (1 ms) when the inbox is empty.
 3. On round 3, refreshes AppendEntries once if still waiting (dropped first AE).
 4. Uses `Drain_Yield` for the outer `delay` while client work or pending Raft
    client commits are outstanding — so commit polling is not paced by the
@@ -154,7 +157,7 @@ While a sync client slot is waiting, `Step_All_Client_Work` now:
 | 2 | `Run_Epoch_Step` | At most **one** epoch per loop iteration |
 | 3 | Extra inbound batch (up to 8) | After the epoch step |
 | 4 | Client Fill / eager Step / Deliver | Fill skipped if not `Client_Work_Allowed` |
-| 5 | `delay` | Hot (1 ms) while awaiting commit; else `Poll_Interval` |
+| 5 | Wait on `Engine_Wake` | Returns at once on new work; bounded by 1 ms while awaiting commit, else `Poll_Interval` |
 
 There is **no** hard time-slice that guarantees heartbeats if a single
 `Handle_Leader_Send_Append_Entries` or UDP `Send` blocks for a long time.

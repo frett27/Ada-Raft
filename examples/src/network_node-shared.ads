@@ -54,6 +54,14 @@ package Network_Node.Shared is
    Max_Client_Frame        : constant Stream_Element_Offset := 16_384;
    Max_Inbound_Frame       : constant Stream_Element_Offset := 16_384;
 
+   --  Wakes Raft_Node_Task as soon as a peer frame or client request lands.
+   protected Engine_Wake is
+      procedure Signal;
+      entry Wait;
+   private
+      Pending : Boolean := False;
+   end Engine_Wake;
+
    procedure Set_Verbose_Logging (Enabled : Boolean);
    function Verbose_Logging_Enabled return Boolean;
    procedure Configure_Logging;

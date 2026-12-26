@@ -251,7 +251,7 @@ Overflow drops **oldest** in the affected queue. Entries are **by-copy** (`Inbou
 
 Non-leaders reject client work immediately. Leader overload returns error responses without wedging the Raft inbox.
 
-Client work uses **non-blocking** inbox polling (`Try_Fetch_Response`, bounded `Poll_Final_Client_Response`) so a single slot cannot block the main loop indefinitely.
+Client work uses **non-blocking** inbox polling (bounded `Poll_Final_Client_Response`) so a single slot cannot block the main loop indefinitely.
 
 ### Outbound
 
